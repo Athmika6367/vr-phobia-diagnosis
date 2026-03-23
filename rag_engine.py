@@ -85,7 +85,7 @@ class RAGEngine:
                 metadatas=[item["metadatas"]]
             )
 
-    def generate_explanation(self, payload_json: str) -> tuple[str, str]:
+    def generate_explanation(self, payload_json: str) -> tuple[str, str, str]:
         """
         Query DB for real research context and generate a structured DOCTOR-CENTRIC
         clinical report. Returns (explanation, citation_url).
@@ -93,7 +93,7 @@ class RAGEngine:
         try:
             payload = json.loads(payload_json)
         except json.JSONDecodeError:
-            return "Error parsing payload.", ""
+            return "Error parsing payload.", "", ""
 
         trigger_code = payload.get("trigger_name", "Unknown")
         trigger_map = {
@@ -169,7 +169,7 @@ class RAGEngine:
                 f"DIAGNOSTIC OBSERVATION:\n"
                 f"[SYSTEM NOTE: Detailed AI report unavailable — GROQ_API_KEY missing.]"
             )
-            return fallback, citation_url
+            return fallback, citation_url, source
 
         try:
             response = self.groq_client.chat.completions.create(
@@ -177,6 +177,6 @@ class RAGEngine:
                 messages=[{"role": "user", "content": prompt}]
             )
             explanation = response.choices[0].message.content
-            return explanation, citation_url
+            return explanation, citation_url, source
         except Exception as e:
-            return f"Error calling Groq API: {e}", citation_url
+            return f"Error calling Groq API: {e}", citation_url, source

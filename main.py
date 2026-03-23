@@ -45,6 +45,13 @@ class TelemetryState:
     ragCitationUrl: Optional[str] = None
     phase: str = "WAITING_FOR_PORTAL"
     countdown: int = 120
+    # Patient session info (set via /patient-intake)
+    patientName: str = ""
+    patientAge: str = ""
+    sessionPurpose: str = ""
+    sessionRemarks: str = ""
+    # Abort state
+    aborted: bool = False
 
 
 class BiofeedbackSystem:
@@ -205,11 +212,9 @@ class BiofeedbackSystem:
                         print(f"\n[!] ANOMALY: {payload['trigger_name']} | HR: {hr}")
                         if self.rag:
                             try:
-                                explanation, citation_url = self.rag.generate_explanation(anomaly_json)
+                                explanation, citation_url, source = self.rag.generate_explanation(anomaly_json)
                                 self.telemetry.ragExplanation = explanation
-                                self.telemetry.ragContext = (
-                                    "Physiological markers indicate acute stress response."
-                                )
+                                self.telemetry.ragContext = source
                                 self.telemetry.ragCitationUrl = citation_url
                             except Exception as e:
                                 print(f"[WARN] RAG failed: {e}")
@@ -244,6 +249,7 @@ class BiofeedbackSystem:
         self.current_trigger = trigger_name
         self.telemetry.trigger = trigger_name
         self.telemetry.phase = "SIMULATION"
+        self.telemetry.aborted = False  # Reset abort on new simulation
         self.spike_active = True
         print(f"[TRIGGER] {trigger_name} -> SIMULATION started, HR spike active.")
 
@@ -288,6 +294,31 @@ async def set_trigger(trigger: dict):
     name = trigger.get("name", "TRIGGER_NONE")
     system.apply_trigger(name)
     return {"status": "ok", "trigger": name}
+
+
+@app.post("/patient-intake")
+async def set_patient_intake(data: dict):
+    """Store patient session details submitted from the intake form."""
+    system.telemetry.patientName = data.get("name", "")
+    system.telemetry.patientAge = str(data.get("age", ""))
+    system.telemetry.sessionPurpose = data.get("purpose", "")
+    system.telemetry.sessionRemarks = data.get("remarks", "")
+    system.telemetry.aborted = False
+    print(f"[INTAKE] Session registered: {data.get('name', 'Unknown')} | ID: {data.get('patientId', '—')}")
+    return {"status": "ok"}
+
+
+@app.post("/abort")
+async def abort_simulation():
+    """Emergency stop: immediately halts the simulation and logs a voluntary termination."""
+    system.telemetry.phase = "SELECTION"
+    system.telemetry.trigger = "TRIGGER_NONE"
+    system.telemetry.anomalyDetected = False
+    system.telemetry.aborted = True
+    system.spike_active = False
+    system.current_trigger = "TRIGGER_NONE"
+    print("[ABORT] ⚠ Emergency stop triggered — voluntary termination logged.")
+    return {"status": "aborted"}
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
