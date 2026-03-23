@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pylsl
+scikit-learn
+numpy
+pandas
+chromadb
+groq
+python-dotenv
