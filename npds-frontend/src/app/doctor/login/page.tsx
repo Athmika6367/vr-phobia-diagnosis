@@ -35,6 +35,13 @@ export default function DoctorLogin() {
             }));
             // Clear any previous intake so fresh session starts fresh
             sessionStorage.removeItem('npds_patient_intake');
+            
+            try {
+                await fetch('http://127.0.0.1:8000/start-calibration', { method: 'POST' });
+            } catch (err) {
+                console.error('Failed to remotely trigger calibration:', err);
+            }
+            
             router.push('/doctor/intake');
         } else {
             setError('Invalid credentials. Please verify your username and password.');

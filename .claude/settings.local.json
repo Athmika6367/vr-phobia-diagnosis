@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(timeout 10 python -c \"from rag_engine import RAGEngine; print\\(''RAG OK''\\)\")",
+      "Bash(echo \"Exit: $?\")"
+    ]
+  }
+}

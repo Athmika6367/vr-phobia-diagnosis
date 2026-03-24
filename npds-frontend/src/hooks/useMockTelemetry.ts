@@ -39,20 +39,20 @@ export function useMockTelemetry(activeTriggers: string[] = []) {
 
     useEffect(() => {
         let time = 0;
+        let active = true;
 
         const fetchData = async () => {
             try {
                 const response = await fetch('http://127.0.0.1:8000/telemetry');
-                if (response.ok) {
+                if (response.ok && active) {
                     const data = await response.json();
 
                     setTelemetry(data);
 
-                    time += 1;
+                    time += 2;
                     setHistory((h) => {
-                        const newHistory = [...h, { time, heartRate: data.heartRate }];
-                        if (newHistory.length > 180) newHistory.shift();
-                        return newHistory;
+                        const entry = { time, heartRate: data.heartRate };
+                        return h.length >= 180 ? [...h.slice(1), entry] : [...h, entry];
                     });
                 }
             } catch (error) {
@@ -64,8 +64,9 @@ export function useMockTelemetry(activeTriggers: string[] = []) {
             }
         };
 
-        const interval = setInterval(fetchData, 1000);
-        return () => clearInterval(interval);
+        fetchData();
+        const interval = setInterval(fetchData, 2000);
+        return () => { active = false; clearInterval(interval); };
     }, []);
 
     return { telemetry, history };

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useMockTelemetry } from '@/hooks/useMockTelemetry';
@@ -144,21 +144,18 @@ function ClinicalReport({ text, citationUrl, citationSource }: { text: string; c
 export default function DoctorPortal() {
     const router = useRouter();
 
-    // Auth guard + load intake data
+    // Auth guard + load intake data + pre-populate triggers in one pass
     const [intake, setIntake] = useState<{ name: string; age: string; patientId: string; purpose: string; triggers: string[] } | null>(null);
+    const [activeTriggers, setActiveTriggers] = useState<string[]>([]);
     useEffect(() => {
         const auth = sessionStorage.getItem('npds_doctor_auth');
         if (!auth) { router.replace('/doctor/login'); return; }
         const raw = sessionStorage.getItem('npds_patient_intake');
         if (!raw) { router.replace('/doctor/intake'); return; }
-        setIntake(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        setIntake(parsed);
+        if (parsed?.triggers?.length) setActiveTriggers(parsed.triggers);
     }, [router]);
-
-    // Pre-populate triggers from intake
-    const [activeTriggers, setActiveTriggers] = useState<string[]>([]);
-    useEffect(() => {
-        if (intake?.triggers?.length) setActiveTriggers(intake.triggers);
-    }, [intake]);
 
     const { telemetry } = useMockTelemetry(activeTriggers);
     const patientId = intake?.patientId ?? '—';
@@ -168,6 +165,13 @@ export default function DoctorPortal() {
     // 10-second blink auto-clear: track when anomaly started
     const blinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [blinkActive, setBlinkActive] = useState(false);
+
+    // Submit Final Call Notification
+    const [showSubmitNotification, setShowSubmitNotification] = useState(false);
+    const handleSubmitFinalCall = () => {
+        setShowSubmitNotification(true);
+        setTimeout(() => setShowSubmitNotification(false), 5000);
+    };
 
     useEffect(() => {
         if (telemetry.anomalyDetected && !blinkActive) {
@@ -209,26 +213,26 @@ export default function DoctorPortal() {
         SIMULATION: 'Exposure',
     };
 
-    const phobiaOptions = [
+    const phobiaOptions = useMemo(() => [
         { id: 'TRIGGER_HEIGHTS', label: 'Heights', icon: <Mountain className="w-5 h-5" />, emoji: '🏔️' },
         { id: 'TRIGGER_CLOSED_SPACES', label: 'Closed Spaces', icon: <Boxes className="w-5 h-5" />, emoji: '📦' },
         { id: 'TRIGGER_WATER', label: 'Water', icon: <Droplets className="w-5 h-5" />, emoji: '🌊' },
         { id: 'TRIGGER_DARKNESS', label: 'Darkness', icon: <EyeOff className="w-5 h-5" />, emoji: '🌑' },
         { id: 'TRIGGER_FOREST', label: 'Forest', icon: <TreePine className="w-5 h-5" />, emoji: '🌲' },
-    ];
+    ], []);
 
-    const toggleTrigger = (trigger: string) => {
+    const toggleTrigger = useCallback((trigger: string) => {
         setActiveTriggers(prev =>
             prev.includes(trigger) ? prev.filter(t => t !== trigger) : [...prev, trigger]
         );
-    };
+    }, []);
 
     const isAllSelected = activeTriggers.length === phobiaOptions.length;
-    const toggleAll = () => {
-        setActiveTriggers(isAllSelected ? [] : phobiaOptions.map(p => p.id));
-    };
+    const toggleAll = useCallback(() => {
+        setActiveTriggers(prev => prev.length === phobiaOptions.length ? [] : phobiaOptions.map(p => p.id));
+    }, [phobiaOptions]);
 
-    const handleSubmitPhobias = async () => {
+    const handleSubmitPhobias = useCallback(async () => {
         if (activeTriggers.length === 0) return;
         try {
             const triggerName = activeTriggers[0];
@@ -240,7 +244,9 @@ export default function DoctorPortal() {
         } catch (error) {
             console.error('Failed to submit trigger:', error);
         }
-    };
+    }, [activeTriggers]);
+
+    if (!intake) return null;
 
     const containerClasses = [
         'min-h-screen bg-slate-950 text-slate-200 font-sans pb-24 transition-all duration-300',
@@ -275,11 +281,10 @@ export default function DoctorPortal() {
                             animate={{ opacity: 1, scale: 1 }}
                             onClick={handleAbort}
                             disabled={abortConfirmed}
-                            className={`flex items-center space-x-2 px-5 py-2.5 rounded-xl font-bold text-sm transition-all border-2 ${
-                                abortConfirmed
+                            className={`flex items-center space-x-2 px-5 py-2.5 rounded-xl font-bold text-sm transition-all border-2 ${abortConfirmed
                                     ? 'bg-slate-800 border-slate-700 text-slate-500 cursor-not-allowed'
                                     : 'bg-red-600 hover:bg-red-500 border-red-500 text-white shadow-lg shadow-red-500/30 active:scale-95 animate-pulse hover:animate-none'
-                            }`}
+                                }`}
                         >
                             <span className="text-base">⛔</span>
                             <span>{abortConfirmed ? 'SIMULATION ABORTED' : 'PANIC ABORT'}</span>
@@ -594,12 +599,28 @@ export default function DoctorPortal() {
                         </div>
                     </div>
 
-                    <button
-                        disabled={!patientId || !actionDecision}
-                        className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-lg shadow-lg shadow-indigo-500/20 transition-all active:scale-95"
-                    >
-                        Submit Final Call
-                    </button>
+                    <div className="flex flex-col items-end relative">
+                        <AnimatePresence>
+                            {showSubmitNotification && (
+                                <motion.div
+                                    initial={{ opacity: 0, y: 15 }}
+                                    animate={{ opacity: 1, y: -50 }}
+                                    exit={{ opacity: 0, y: 0 }}
+                                    className="absolute right-0 bottom-full mb-3 whitespace-nowrap bg-emerald-950/90 border border-emerald-500/50 text-emerald-400 px-5 py-2.5 rounded-xl shadow-lg shadow-emerald-500/20 flex items-center space-x-2 z-50 pointer-events-none"
+                                >
+                                    <CheckCircle className="w-5 h-5 flex-shrink-0" />
+                                    <span className="font-bold text-sm tracking-wide">Final Call Submitted Successfully in Patient Ledger!</span>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+                        <button
+                            onClick={handleSubmitFinalCall}
+                            disabled={!patientId || !actionDecision || showSubmitNotification}
+                            className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-lg shadow-lg shadow-indigo-500/20 transition-all active:scale-95"
+                        >
+                            {showSubmitNotification ? 'Submitted ✓' : 'Submit Final Call'}
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

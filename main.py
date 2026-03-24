@@ -139,8 +139,10 @@ class BiofeedbackSystem:
                         sample, _ = self.hr_inlet.pull_sample(timeout=0.1)
                         if sample:
                             hr = int(sample[0])
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"[WARN] LSL stream error: {e}. Falling back to simulation to prevent freezing.")
+                        self.is_simulating = True
+                        self.hr_inlet = None
                 else:
                     # Internal simulation
                     if self.telemetry.phase == "RECORDING":
@@ -184,9 +186,9 @@ class BiofeedbackSystem:
 
                 # ── Phase: SIMULATION (exposure) ──────────────────────────
                 if self.telemetry.phase == "SIMULATION":
-                    self.telemetry.heartRate = hr
                     if hr == 0:
                         continue
+                    self.telemetry.heartRate = hr
 
                     anomaly_json = None
 
@@ -241,8 +243,9 @@ class BiofeedbackSystem:
                     sample, _ = self.marker_inlet.pull_sample(timeout=1.0)
                     if sample:
                         self.apply_trigger(sample[0])
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[WARN] Marker LSL Error: {e}.")
+                    self.marker_inlet = None
             time.sleep(0.5)
 
     def apply_trigger(self, trigger_name: str):
@@ -282,11 +285,16 @@ async def health():
 
 @app.get("/telemetry")
 async def get_telemetry():
-    # First poll from the portal triggers calibration
-    if system.telemetry.phase == "WAITING_FOR_PORTAL":
-        print("[API] Portal heartbeat detected – starting calibration.")
-        system.telemetry.phase = "RECORDING"
     return asdict(system.telemetry)
+
+
+@app.post("/start-calibration")
+async def start_calibration():
+    # Trigger calibration explicitly over API
+    if system.telemetry.phase == "WAITING_FOR_PORTAL":
+        print("[API] Manual /start-calibration trigger detected – starting calibration.")
+        system.telemetry.phase = "RECORDING"
+    return {"status": "ok", "phase": system.telemetry.phase}
 
 
 @app.post("/trigger")
@@ -334,13 +342,12 @@ def start_api():
 
 
 if __name__ == "__main__":
-    # 1. Start API in background thread immediately
-    api_thread = threading.Thread(target=start_api, daemon=True)
-    api_thread.start()
-    time.sleep(2)   # give uvicorn time to bind the port
-
-    # 2. Probe LSL (non-blocking)
+    # 1. Probe LSL (non-blocking)
     system.connect_lsl()
 
-    # 3. Run the engine (blocking – keeps the process alive)
-    system.run_engine()
+    # 2. Run the engine in a background thread
+    engine_thread = threading.Thread(target=system.run_engine, daemon=True)
+    engine_thread.start()
+
+    # 3. Start API in main thread (blocking – keeps the process alive and handles signals correctly)
+    start_api()

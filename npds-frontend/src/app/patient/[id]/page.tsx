@@ -8,7 +8,7 @@ import {
     Heart, FileText, Wind, ShieldCheck, Sparkles, Activity, BookOpen,
     Award, User, Calendar, Target, AlignLeft, Badge
 } from 'lucide-react';
-import { useMockTelemetry, TelemetryData, VRTrigger } from '@/hooks/useMockTelemetry';
+import { TelemetryData, VRTrigger } from '@/hooks/useMockTelemetry';
 
 const API = 'http://127.0.0.1:8000';
 
@@ -21,7 +21,7 @@ const TRIGGER_LABELS: Record<string, string> = {
     TRIGGER_FOREST: 'Forest Environments',
 };
 
-// ── Demo data ──────────────────────────────────────────────────────────────────
+// ── Historical Demo data ────────────────────────────────────────────────────────
 function buildDemoHistory(safe: boolean) {
     return Array.from({ length: 120 }, (_, i) => ({
         time: i + 1,
@@ -241,13 +241,16 @@ function CertificateModal({
 function BreathingWidget() {
     const [phase, setPhase] = useState<'inhale' | 'exhale'>('inhale');
     React.useEffect(() => {
-        let t: NodeJS.Timeout;
+        const timers: ReturnType<typeof setTimeout>[] = [];
         const cycle = () => {
             setPhase('inhale');
-            t = setTimeout(() => { setPhase('exhale'); t = setTimeout(cycle, 6000); }, 4000);
+            timers.push(setTimeout(() => {
+                setPhase('exhale');
+                timers.push(setTimeout(cycle, 6000));
+            }, 4000));
         };
         cycle();
-        return () => clearTimeout(t);
+        return () => timers.forEach(clearTimeout);
     }, []);
     return (
         <div className="bg-gradient-to-br from-sky-900/40 to-indigo-900/40 border border-sky-800/50 rounded-3xl p-10 flex flex-col md:flex-row items-center justify-between shadow-2xl overflow-hidden relative">
@@ -282,21 +285,46 @@ export default function PatientPortal() {
     const router = useRouter();
     const { id } = params as { id: string };
 
-    // Demo mode detection
-    const isDemo = id === 'DEMO-SAFE' || id === 'DEMO-RISK';
-    const demoSafe = id === 'DEMO-SAFE';
+    const [mounted, setMounted] = useState(false);
+    useEffect(() => setMounted(true), []);
 
-    // Always call hook (React rules), ignore its results in demo mode
-    const { telemetry: liveTelemetry, history: liveHistory } = useMockTelemetry();
-    const demoHistory = useMemo(() => isDemo ? buildDemoHistory(demoSafe) : [], [isDemo, demoSafe]);
+    // Historical mode detection
+    const isRisk = id.includes('RISK');
+    const demoSafe = !isRisk;
 
-    const telemetry: TelemetryData = isDemo
-        ? (demoSafe ? DEMO_SAFE_TELEMETRY : DEMO_RISK_TELEMETRY)
-        : liveTelemetry;
-    const history = isDemo ? demoHistory : liveHistory;
-    const clearanceStatus: 'Approved' | 'Requires Therapy' = isDemo
-        ? (demoSafe ? 'Approved' : 'Requires Therapy')
-        : 'Requires Therapy';
+    const baseTelemetry: TelemetryData = demoSafe ? DEMO_SAFE_TELEMETRY : DEMO_RISK_TELEMETRY;
+    const history = useMemo(() => buildDemoHistory(demoSafe), [demoSafe]);
+    const clearanceStatus: 'Approved' | 'Requires Therapy' = demoSafe ? 'Approved' : 'Requires Therapy';
+
+    // Prioritize actual user-input intake data if available
+    const intake = useMemo(() => {
+        if (!mounted) return {};
+        try { return JSON.parse(sessionStorage.getItem('npds_patient_intake') || '{}'); } catch { return {}; }
+    }, [mounted]);
+
+    const telemetry = {
+        ...baseTelemetry,
+        patientName: intake.name || baseTelemetry.patientName,
+        patientAge: intake.age || baseTelemetry.patientAge,
+        sessionPurpose: intake.purpose || baseTelemetry.sessionPurpose,
+        trigger: intake.triggers?.[0] || baseTelemetry.trigger
+    };
+
+    const avgBpm = Math.round(history.reduce((s, h) => s + h.heartRate, 0) / Math.max(history.length, 1));
+    const peakBpm = Math.max(...history.map(h => h.heartRate));
+
+    const handleDownloadReport = () => {
+        const reportContent = `NPDS CLINICAL SESSION REPORT\n----------------------------\nPatient: ${patientName} (ID: ${id})\nAge: ${telemetry.patientAge}\nSession Purpose: ${telemetry.sessionPurpose}\n\nPHYSIOLOGICAL METRICS\n---------------------\nAverage Heart Rate: ${avgBpm} BPM\nPeak Heart Rate: ${peakBpm} BPM\nClearance Status: ${clearanceStatus}\n\nCLINICAL INSIGHT\n----------------\n${telemetry.ragExplanation || 'Physiological responses indicate a completely normal and healthy reaction.'}`;
+        const blob = new Blob([reportContent], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `NPDS_Report_${patientName.replace(/\s+/g, '_')}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    };
 
     // Auth guard
     useEffect(() => {
@@ -318,11 +346,11 @@ export default function PatientPortal() {
         setAbortLoading(false);
     };
 
-    const displayBpm = hoveredBpm ?? (telemetry.heartRate || (isDemo ? (demoSafe ? 72 : 144) : 0));
-    const patientName = telemetry.patientName || (isDemo ? (demoSafe ? 'Alex Thompson' : 'Sam Rivera') : id);
+    const displayBpm = hoveredBpm ?? peakBpm;
+    const patientName = telemetry.patientName || (demoSafe ? 'Alex Thompson' : 'Sam Rivera');
 
     const theme = clearanceStatus === 'Approved'
-        ? { gradient: 'rgba(16,185,129,0.12)', accent: 'text-emerald-400', fill: '#10b981', stroke: '#34d399', card: 'bg-emerald-950/20 border-emerald-900/30', statusBorder: 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300' }
+        ? { gradient: 'rgba(56,189,248,0.1)', accent: 'text-sky-400', fill: '#0ea5e9', stroke: '#38bdf8', card: 'bg-sky-950/20 border-sky-900/30', statusBorder: 'border-sky-500/50 bg-sky-500/10 text-sky-300' }
         : { gradient: 'rgba(56,189,248,0.1)', accent: 'text-sky-400', fill: '#0ea5e9', stroke: '#38bdf8', card: 'bg-sky-950/20 border-sky-900/30', statusBorder: 'border-sky-500/50 bg-sky-500/10 text-sky-300' };
 
     // Triggers to display in certificate
@@ -334,6 +362,15 @@ export default function PatientPortal() {
     })();
     const displayTriggers = sessionTriggers.length ? sessionTriggers
         : (telemetry.trigger && telemetry.trigger !== 'TRIGGER_NONE' ? [telemetry.trigger] : ['TRIGGER_HEIGHTS']);
+
+    if (!mounted) {
+        return (
+            <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center space-y-4">
+                <div className="w-10 h-10 border-4 border-slate-700 border-t-emerald-500 rounded-full animate-spin" />
+                <div className="text-slate-500 text-sm font-mono tracking-widest uppercase">Initializing Portal...</div>
+            </div>
+        );
+    }
 
     return (
         <div className="min-h-screen bg-slate-950 text-slate-200 font-sans overflow-x-hidden"
@@ -383,7 +420,7 @@ export default function PatientPortal() {
 
                     {/* Left: identity */}
                     <div className="flex items-center space-x-4 min-w-0">
-                        <div className={`w-9 h-9 rounded-full flex-shrink-0 flex items-center justify-center text-sm font-bold ${clearanceStatus === 'Approved' ? 'bg-emerald-900/50 text-emerald-300' : 'bg-sky-900/50 text-sky-300'}`}>
+                        <div className={`w-9 h-9 rounded-full flex-shrink-0 flex items-center justify-center text-sm font-bold ${clearanceStatus === 'Approved' ? 'bg-sky-900/50 text-sky-300' : 'bg-sky-900/50 text-sky-300'}`}>
                             {patientName.charAt(0).toUpperCase()}
                         </div>
                         <div className="min-w-0">
@@ -441,21 +478,24 @@ export default function PatientPortal() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
 
                     {/* Bioresonance */}
-                    <div className={`col-span-1 rounded-3xl border backdrop-blur-md p-7 flex flex-col items-center justify-center relative overflow-hidden ${clearanceStatus === 'Approved' ? 'bg-emerald-950/10 border-emerald-900/20' : 'bg-slate-900/40 border-slate-800'}`}>
+                    <div className={`col-span-1 rounded-3xl border backdrop-blur-md p-7 flex flex-col items-center justify-center relative overflow-hidden ${clearanceStatus === 'Approved' ? 'bg-sky-950/10 border-sky-900/20' : 'bg-slate-900/40 border-slate-800'}`}>
                         <h2 className="text-slate-400 text-xs tracking-widest font-medium uppercase mb-7 w-full text-center">Bioresonance</h2>
                         <motion.div
                             animate={{ scale: [1, 1.15, 1] }}
                             transition={{ duration: displayBpm > 0 ? 60 / displayBpm : 1, repeat: Infinity, ease: 'easeInOut' }}
                             className="relative"
                         >
-                            <div className={`absolute inset-0 blur-2xl rounded-full opacity-30 ${clearanceStatus === 'Approved' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                            <Heart className={`w-20 h-20 relative z-10 drop-shadow-lg ${clearanceStatus === 'Approved' ? 'text-emerald-400' : 'text-slate-300'}`} fill="currentColor" />
+                            <div className={`absolute inset-0 blur-2xl rounded-full opacity-30 ${clearanceStatus === 'Approved' ? 'bg-sky-500' : 'bg-rose-500'}`} />
+                            <Heart className={`w-20 h-20 relative z-10 drop-shadow-lg ${clearanceStatus === 'Approved' ? 'text-sky-400' : 'text-slate-300'}`} fill="currentColor" />
                         </motion.div>
                         <div className="mt-7 text-center">
                             <div className={`text-5xl font-light tabular-nums tracking-tight ${theme.accent}`}>
                                 {displayBpm} <span className="text-xl text-slate-500 font-normal">bpm</span>
                             </div>
-                            <p className="text-xs text-slate-500 mt-2 font-mono">{hoveredBpm ? 'Chart Hover' : 'Live Sync'}</p>
+                            <p className="text-xs text-slate-500 mt-2 font-mono">{hoveredBpm ? 'Chart Hover' : 'Peak Session BPM'}</p>
+                            <div className="text-[10px] text-slate-600 uppercase tracking-widest mt-1">
+                                Session Average: {avgBpm} BPM
+                            </div>
                         </div>
                     </div>
 
@@ -480,7 +520,7 @@ export default function PatientPortal() {
                         </div>
                         <div className="mt-7 pt-5 border-t border-white/10 flex items-center justify-between flex-wrap gap-3">
                             {/* Report download */}
-                            <button className={`flex items-center space-x-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all active:scale-95 ${clearanceStatus === 'Approved' ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-500/20' : 'bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-500/20'}`}>
+                            <button onClick={handleDownloadReport} className="flex items-center space-x-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all active:scale-95 bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-500/20">
                                 <FileText className="w-4 h-4" />
                                 <span>Download Report</span>
                             </button>
@@ -489,11 +529,10 @@ export default function PatientPortal() {
                                 onClick={() => clearanceStatus === 'Approved' && setShowCertificate(true)}
                                 disabled={clearanceStatus !== 'Approved'}
                                 title={clearanceStatus !== 'Approved' ? 'Certificate is only available for cleared patients' : ''}
-                                className={`flex items-center space-x-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all border ${
-                                    clearanceStatus === 'Approved'
-                                        ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/40 active:scale-95 cursor-pointer'
+                                className={`flex items-center space-x-2 px-5 py-2.5 rounded-xl font-medium text-sm transition-all border ${clearanceStatus === 'Approved'
+                                        ? 'border-sky-500/50 bg-sky-950/40 text-sky-300 hover:bg-sky-900/40 active:scale-95 cursor-pointer'
                                         : 'border-slate-700 bg-slate-800/30 text-slate-600 cursor-not-allowed opacity-50'
-                                }`}
+                                    }`}
                             >
                                 <Award className="w-4 h-4" />
                                 <span>Download Certificate</span>
@@ -543,14 +582,14 @@ export default function PatientPortal() {
                     </div>
                 </div>
 
-                {/* Session Summary (safe demo shows this) */}
+                {/* Session Summary */}
                 {clearanceStatus === 'Approved' && (
                     <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
-                        className="bg-emerald-950/20 border border-emerald-900/30 rounded-3xl p-7">
-                        <h2 className="text-emerald-300 font-semibold text-lg mb-4 flex items-center">
+                        className="bg-sky-950/20 border border-sky-900/30 rounded-3xl p-7">
+                        <h2 className="text-sky-300 font-semibold text-lg mb-4 flex items-center">
                             <ShieldCheck className="w-6 h-6 mr-2" /> Assessment Passed
                         </h2>
-                        <p className="text-emerald-200/80 leading-relaxed mb-6">
+                        <p className="text-sky-200/80 leading-relaxed mb-6">
                             You maintained healthy physiological responses throughout the entire exposure protocol.
                             Your heart rate remained within the normal range, confirming strong stress regulation.
                             Your certificate of clearance is now available.
@@ -561,9 +600,9 @@ export default function PatientPortal() {
                                 { label: 'Peak Heart Rate', value: `${Math.max(...history.map(h => h.heartRate), displayBpm)} BPM` },
                                 { label: 'Result', value: 'Cleared ✓' },
                             ].map(stat => (
-                                <div key={stat.label} className="bg-emerald-950/40 border border-emerald-900/30 rounded-xl p-4 text-center">
-                                    <div className="text-[10px] text-emerald-600 uppercase tracking-widest mb-1">{stat.label}</div>
-                                    <div className="text-emerald-300 font-bold text-lg">{stat.value}</div>
+                                <div key={stat.label} className="bg-sky-950/40 border border-sky-900/30 rounded-xl p-4 text-center">
+                                    <div className="text-[10px] text-sky-400 uppercase tracking-widest mb-1">{stat.label}</div>
+                                    <div className="text-sky-300 font-bold text-lg">{stat.value}</div>
                                 </div>
                             ))}
                         </div>
@@ -586,23 +625,6 @@ export default function PatientPortal() {
                 </AnimatePresence>
 
             </main>
-
-            {/* ── Panic Abort Button (fixed bottom) ── */}
-            <AnimatePresence>
-                {!abortConfirmed && !isDemo && (
-                    <motion.div initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 30 }}
-                        className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 text-center">
-                        <button onClick={handleAbort} disabled={abortLoading}
-                            className="flex items-center space-x-3 px-8 py-4 bg-red-600 hover:bg-red-500 active:scale-95 border-2 border-red-400/50 text-white font-bold text-base rounded-2xl shadow-2xl shadow-red-500/40 transition-all">
-                            {abortLoading
-                                ? <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                : <span className="text-xl">⛔</span>}
-                            <span>STOP — I Need to Exit</span>
-                        </button>
-                        <p className="text-slate-700 text-xs mt-2">Press if you feel overwhelmed and need to stop immediately</p>
-                    </motion.div>
-                )}
-            </AnimatePresence>
         </div>
     );
 }
